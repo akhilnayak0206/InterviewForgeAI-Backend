@@ -46,6 +46,7 @@ logs/
 *.sqlite3
 *.dump
 *.sql
+!scripts/init-db.sql
 
 # OS
 .DS_Store

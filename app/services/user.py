@@ -22,7 +22,7 @@ import uuid
 from typing import Optional
 
 from fastapi import HTTPException, status
-from sqlmodel import Session, select
+from sqlmodel import Session, col, func, select
 
 from app.core.security import hash_password, verify_password
 from app.models.user import User
@@ -44,11 +44,7 @@ def create_user(*, session: Session, user_in: UserCreate) -> User:
     """
 
     # Check uniqueness BEFORE attempting insert
-    existing = session.exec(
-        select(User).where(User.email == user_in.email)
-    ).first()
-
-    if existing:
+    if get_user_by_email(session=session, email=user_in.email):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="A user with this email already exists.",
@@ -59,7 +55,7 @@ def create_user(*, session: Session, user_in: UserCreate) -> User:
     hashed_password = hash_password(user_in.password)
 
     db_user = User(
-        email=user_in.email,
+        email=user_in.email.strip().lower(),
         hashed_password=hashed_password,
         full_name=user_in.full_name,
     )
@@ -90,13 +86,20 @@ def get_user_by_id(*, session: Session, user_id: uuid.UUID) -> User:
 
 
 def get_user_by_email(*, session: Session, email: str) -> Optional[User]:
-    """Fetch a single user by email address.
+    """Fetch a single user by email address, ignoring capitals and outer spaces.
 
     Uses select() + where() because email is not the primary key.
     .first() returns None if no row matches (no exception).
     """
 
-    statement = select(User).where(User.email == email)
+    email = email.strip()
+
+    # Accounts created before emails were lowercased may differ only in capitals: the exact match wins.
+    statement = (
+        select(User)
+        .where(func.lower(User.email) == email.lower())
+        .order_by((col(User.email) == email).desc(), col(User.created_at))
+    )
 
     return session.exec(statement).first()
 

@@ -93,7 +93,7 @@ def embed_document_task(*, job_id: uuid.UUID, payload: dict) -> dict:
 
         document = db.get(Document, document_id)
 
-        if not document:
+        if not document or document.is_deleted:
             raise ValueError(f"Document not found: {document_id}")
 
         job_service.update_progress(

@@ -39,7 +39,7 @@ def extract_text_from_pdf(file_path: Path) -> ExtractionResult:
             success=False,
             text=None,
             page_count=0,
-            error=f"File not found: {file_path}",
+            error="The uploaded file could not be found. Please upload it again.",
         )
 
     try:
@@ -50,7 +50,7 @@ def extract_text_from_pdf(file_path: Path) -> ExtractionResult:
             success=False,
             text=None,
             page_count=0,
-            error=f"Failed to open PDF: {exc}",
+            error="This PDF could not be opened. It may be damaged. Please upload another copy.",
         )
 
     try:
@@ -133,7 +133,7 @@ def extract_text_from_pdf(file_path: Path) -> ExtractionResult:
             success=False,
             text=None,
             page_count=0,
-            error=f"Text extraction failed: {exc}",
+            error="The text of this PDF could not be read. Please upload another copy.",
         )
 
 

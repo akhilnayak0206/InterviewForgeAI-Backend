@@ -9,7 +9,8 @@ from sqlmodel import Session
 from app.core.deps import get_current_active_user
 from app.db.session import get_db
 from app.documents import service as document_service
-from app.documents.enums import DocumentStatus, DocumentType
+from app.documents.embedding_pipeline import EMBEDDABLE_STATUSES, has_text
+from app.documents.enums import DocumentType
 from app.documents.schemas import (
     DocumentDetailResponse,
     DocumentResponse,
@@ -170,7 +171,7 @@ async def embed_document(
     The client can poll GET /jobs/{job_id} to check progress.
 
     Preconditions:
-        - Document must be in 'processed' or 'indexed' status.
+        - Document must be 'processed', 'indexed' or 'failed', and have extracted text.
         - Calling on an 'indexed' document re-embeds it (idempotent).
     """
     # Validate document ownership and existence
@@ -181,12 +182,18 @@ async def embed_document(
     )
 
     # Validate document is in a state that can be embedded
-    if document.status not in (DocumentStatus.processed, DocumentStatus.indexed):
+    if document.status not in EMBEDDABLE_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                f"Document must be in 'processed' or 'indexed' status, got '{document.status}'"
+                f"Document must be 'processed', 'indexed' or 'failed', got '{document.status}'"
             ),
+        )
+
+    if not has_text(document):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This document has no readable text to embed.",
         )
 
     # Create a durable job record FIRST (before enqueuing)

@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     MAX_UPLOAD_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB
 
     # -- Embedding Pipeline Configuration --
-    EMBEDDING_MODEL: str = "liquid/lfm-2.5-embedding-350m:free"
+    EMBEDDING_MODEL: str = "baai/bge-m3"
 
     # Vector dimensions. Must match the model. Changing this requires
     # re-creating the vector column and re-embedding all chunks.
@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     # Pipeline version tag. Increment when you change chunking strategy,
     # overlap, preprocessing, or anything that changes what gets embedded
     # (even with the same model). Used to identify stale chunks.
-    EMBEDDING_VERSION: str = "v1"
+    EMBEDDING_VERSION: str = "v2"
 
     # -- Chunking Parameters --
     # Target size for each chunk in characters. ~400 tokens is ~1600 chars.

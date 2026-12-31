@@ -132,16 +132,6 @@ def build_interview_workflow() -> StateGraph:
         },
     )
 
-    # Conditional: route by turn type
-    workflow.add_conditional_edges(
-        "load_session",
-        route_by_turn,
-        {
-            "first_turn": "analyze_resume",
-            "subsequent_turn": "evaluate_answer",
-        },
-    )
-
     # First turn path: analyze → extract → difficulty → should_continue
     workflow.add_edge("analyze_resume", "extract_skills")
     workflow.add_edge("extract_skills", "determine_difficulty")

@@ -22,6 +22,7 @@ from app.documents.storage import (
     save_file,
 )
 from app.documents.text_processing import normalize_text
+from app.services.session import get_session_for_user
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,10 @@ async def upload_document(
         mime_type=file.content_type,
         document_type=document_type,
     )
+
+    # A document can only be linked to the user's own session (404 / 403 otherwise).
+    if session_id is not None:
+        get_session_for_user(session=db, session_id=session_id, user_id=user_id)
 
     # — Step 2: Read file bytes + validate size —
     file_bytes = await file.read()

@@ -39,7 +39,7 @@ def extract_text_from_pdf(file_path: Path) -> ExtractionResult:
             success=False,
             text=None,
             page_count=0,
-            error=f"File not found: {file_path}",
+            error="The uploaded file could not be found. Please upload it again.",
         )
 
     try:
@@ -50,7 +50,7 @@ def extract_text_from_pdf(file_path: Path) -> ExtractionResult:
             success=False,
             text=None,
             page_count=0,
-            error=f"Failed to open PDF: {exc}",
+            error="This PDF could not be opened. It may be damaged. Please upload another copy.",
         )
 
     try:
@@ -58,11 +58,12 @@ def extract_text_from_pdf(file_path: Path) -> ExtractionResult:
         # fitz.open() succeeds on encrypted PDFs, but text extraction
         # returns garbage or empty strings.
         if doc.is_encrypted:
+            page_count = doc.page_count
             doc.close()
             return ExtractionResult(
                 success=False,
                 text=None,
-                page_count=doc.page_count,
+                page_count=page_count,
                 error="PDF is password-protected. Please upload an unprotected PDF.",
             )
 
@@ -133,7 +134,7 @@ def extract_text_from_pdf(file_path: Path) -> ExtractionResult:
             success=False,
             text=None,
             page_count=0,
-            error=f"Text extraction failed: {exc}",
+            error="The text of this PDF could not be read. Please upload another copy.",
         )
 
 

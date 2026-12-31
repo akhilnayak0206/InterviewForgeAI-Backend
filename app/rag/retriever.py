@@ -14,6 +14,8 @@ Design decisions:
       on ORM internals. The retriever is a clean boundary.
     - Query embedding uses the same model/version as stored chunks.
       Comparing vectors from different models produces garbage.
+    - Deleting a document only marks it as deleted and keeps its chunks,
+      so every query must leave out chunks of deleted documents.
     - For the "retrieve all context" pattern (no specific query), we use
       a lightweight approach: retrieve by document type without a query
       vector, ordered by chunk_index to preserve document structure.
@@ -31,6 +33,7 @@ from sqlmodel import Session, col, select
 from app.documents.chunk_models import DocumentChunk
 from app.documents.embedding_service import embed_texts
 from app.documents.enums import DocumentType
+from app.documents.models import Document
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +145,9 @@ def retrieve_by_document_type(
         .where(
             DocumentChunk.user_id == user_id,
             DocumentChunk.document_type == document_type.value,
+            col(DocumentChunk.document_id).in_(
+                select(Document.id).where(col(Document.is_deleted).is_(False))
+            ),
         )
         .order_by(col(DocumentChunk.chunk_index))
         .limit(top_k)
@@ -203,7 +209,10 @@ def _vector_search(
         than fighting with custom operators for a single query pattern.
     """
     # Build the query dynamically based on filters.
-    where_clauses = ["user_id = :user_id"]
+    where_clauses = [
+        "user_id = :user_id",
+        "document_id IN (SELECT id FROM documents WHERE NOT is_deleted)",
+    ]
     params: dict = {
         "user_id": str(user_id),
         "query_vector": str(query_vector),

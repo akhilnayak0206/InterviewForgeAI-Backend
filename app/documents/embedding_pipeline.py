@@ -36,6 +36,14 @@ from app.documents.models import Document
 
 logger = logging.getLogger(__name__)
 
+# 'failed' is included so that a failed embedding can be retried. A document whose text
+# extraction failed is 'failed' too, but it has no extracted_text and is still rejected.
+EMBEDDABLE_STATUSES = (DocumentStatus.processed, DocumentStatus.indexed, DocumentStatus.failed)
+
+
+def has_text(document: Document) -> bool:
+    return bool(document.extracted_text and document.extracted_text.strip())
+
 
 @dataclass(frozen=True)
 class PipelineResult:
@@ -64,7 +72,7 @@ def embed_document(
     """Run the full embedding pipeline for a single document.
 
     Preconditions:
-        - document.status must be 'processed' or 'indexed' (for re-indexing).
+        - document.status must be 'processed', 'indexed' (re-indexing) or 'failed' (retry).
         - document.extracted_text must not be empty.
 
     Flow:
@@ -92,19 +100,19 @@ def embed_document(
     doc_id = document.id
 
     # -- Step 1: Validate preconditions --
-    if document.status not in (DocumentStatus.processed, DocumentStatus.indexed):
+    if document.status not in EMBEDDABLE_STATUSES:
         return PipelineResult(
             success=False,
             document_id=doc_id,
             chunks_created=0,
             total_tokens=0,
             error=(
-                f"Document status must be 'processed' or 'indexed' for embedding, "
+                f"Document status must be 'processed', 'indexed' or 'failed' for embedding, "
                 f"got '{document.status}'"
             ),
         )
 
-    if not document.extracted_text or not document.extracted_text.strip():
+    if not has_text(document):
         return PipelineResult(
             success=False,
             document_id=doc_id,

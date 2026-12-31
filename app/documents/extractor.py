@@ -58,11 +58,12 @@ def extract_text_from_pdf(file_path: Path) -> ExtractionResult:
         # fitz.open() succeeds on encrypted PDFs, but text extraction
         # returns garbage or empty strings.
         if doc.is_encrypted:
+            page_count = doc.page_count
             doc.close()
             return ExtractionResult(
                 success=False,
                 text=None,
-                page_count=doc.page_count,
+                page_count=page_count,
                 error="PDF is password-protected. Please upload an unprotected PDF.",
             )
 

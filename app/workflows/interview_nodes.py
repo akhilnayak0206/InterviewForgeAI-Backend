@@ -24,7 +24,6 @@ import re
 import uuid
 
 from langgraph.types import interrupt
-from sqlmodel import select
 
 from app.db.session import SessionLocal
 from app.documents.models import DocumentType
@@ -54,50 +53,34 @@ logger = logging.getLogger(__name__)
 
 def load_session(state: InterviewState) -> dict:
     """
-    Load the interview session from DB and determine if this is the first turn.
+    Check that the session exists and determine if this is the first turn.
 
-    Reads:  session_id, user_id
+    Reads:  session_id, current_question, question_number
     Writes: is_first_turn, max_questions, question_number
 
-    How it works:
-        - Opens a DB session (scoped to this node only)
-        - Loads the InterviewSession by ID
-        - Counts existing assistant messages to determine turn number
-        - If no assistant messages → first turn (resume analysis path)
-        - If assistant messages exist → subsequent turn (evaluation path)
+    The turn comes from the workflow's own state, not from the stored messages:
+    free chat saves its replies in the same session, and those are not questions.
     """
     logger.info("Node: load_session — starting")
 
     with SessionLocal() as db:
-        session_id = uuid.UUID(state["session_id"])
-
-        db_session = db.get(InterviewSession, session_id)
-        if not db_session:
+        if not db.get(InterviewSession, uuid.UUID(state["session_id"])):
             return {"error": "Session not found"}
 
-        # Count assistant messages = number of questions already asked
-        assistant_count = db.exec(
-            select(Message).where(
-                Message.session_id == session_id,
-                Message.role == MessageRole.assistant,
-                Message.is_deleted == False,  # noqa: E712
-            )
-        ).all()
+    is_first_turn = not state.get("current_question")
+    question_number = state.get("question_number", 0)
 
-        question_number = len(assistant_count)
-        is_first_turn = question_number == 0
+    logger.info(
+        "Node: load_session — is_first_turn=%s question_number=%d",
+        is_first_turn,
+        question_number,
+    )
 
-        logger.info(
-            "Node: load_session — is_first_turn=%s question_number=%d",
-            is_first_turn,
-            question_number,
-        )
-
-        return {
-            "is_first_turn": is_first_turn,
-            "question_number": question_number,
-            "max_questions": state.get("max_questions", 5),
-        }
+    return {
+        "is_first_turn": is_first_turn,
+        "question_number": question_number,
+        "max_questions": state.get("max_questions", 5),
+    }
 
 
 def persist_question(state: InterviewState) -> dict:

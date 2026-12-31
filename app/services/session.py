@@ -146,7 +146,7 @@ def soft_delete_session(
     """Soft-delete a session owned by the given user.
 
     Sets is_deleted=True and records the deletion timestamp.
-    The session's messages are also soft-deleted in the same transaction.
+    The session's messages and documents are also soft-deleted in the same transaction.
     """
 
     db_session = get_session_for_user(
@@ -160,7 +160,8 @@ def soft_delete_session(
     db_session.is_deleted = True
     db_session.deleted_at = now
 
-    # Soft-delete all child messages in the same transaction
+    # Soft-delete all child messages and documents in the same transaction
+    from app.documents.models import Document
     from app.models.message import Message
 
     messages = session.exec(
@@ -173,6 +174,17 @@ def soft_delete_session(
     for msg in messages:
         msg.is_deleted = True
         msg.deleted_at = now
+
+    documents = session.exec(
+        select(Document).where(
+            Document.session_id == session_id,
+            Document.is_deleted == False,
+        )
+    ).all()
+
+    for document in documents:
+        document.is_deleted = True
+        document.deleted_at = now
 
     session.add(db_session)
     session.commit()

@@ -23,8 +23,9 @@ from __future__ import annotations
 import logging
 from functools import lru_cache
 
-from langchain_openai import ChatOpenAI
 from langchain_anthropic import ChatAnthropic
+from langchain_openai import ChatOpenAI
+from openai import APIError
 
 from app.core.config import settings
 
@@ -43,16 +44,30 @@ def get_workflow_llm():
     provider = settings.LLM_PROVIDER.lower()
 
     if provider == "openai":
-        llm = ChatOpenAI(
-            model=settings.OPENAI_MODEL,
-            api_key=settings.OPENAI_API_KEY,
-            temperature=settings.OPENAI_TEMPERATURE,
-            max_tokens=settings.OPENAI_MAX_TOKENS,
-            base_url="https://api.groq.com/openai/v1",
-        )
+        fallback_model = settings.OPENAI_FALLBACK_MODEL
+
+        def build(model: str, **options) -> ChatOpenAI:
+            return ChatOpenAI(
+                model=model,
+                api_key=settings.OPENAI_API_KEY,
+                temperature=settings.OPENAI_TEMPERATURE,
+                max_tokens=settings.OPENAI_MAX_TOKENS,
+                base_url="https://api.groq.com/openai/v1",
+                **options,
+            )
+
+        if fallback_model:
+            # No retries on the first model: the SDK would wait up to a minute at a
+            # rate limit, while the second model can answer now.
+            llm = build(settings.OPENAI_MODEL, max_retries=0).with_fallbacks(
+                [build(fallback_model)], exceptions_to_handle=(APIError,)
+            )
+        else:
+            llm = build(settings.OPENAI_MODEL)
         logger.info(
-            "Workflow LLM initialized | provider=openai | model=%s",
+            "Workflow LLM initialized | provider=openai | model=%s | fallback=%s",
             settings.OPENAI_MODEL,
+            fallback_model,
         )
         return llm
 

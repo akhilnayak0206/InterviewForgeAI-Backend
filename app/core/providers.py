@@ -19,6 +19,8 @@ import logging
 from abc import ABC
 from collections.abc import AsyncGenerator
 
+from openai import APIError, AsyncOpenAI
+
 from app.core.config import settings
 from app.core.openai_client import async_openai_client
 
@@ -51,9 +53,38 @@ class OpenAIProvider(BaseProvider):
         self,
         messages: list[dict[str, str]],
     ) -> AsyncGenerator[str, None]:
-        response_stream = await async_openai_client.chat.completions.create(
-            model=settings.OPENAI_MODEL,
-            messages=messages,
+        fallback_model = settings.OPENAI_FALLBACK_MODEL
+
+        if fallback_model:
+            started = False
+            try:
+                # No retries: at a rate limit the second model can answer now.
+                async for token in self._stream_model(
+                    async_openai_client.with_options(max_retries=0), settings.OPENAI_MODEL, messages
+                ):
+                    started = True
+                    yield token
+                return
+            except APIError as exc:
+                # Half a reply cannot be continued by another model.
+                if started:
+                    raise
+                logger.warning("%s failed, using %s: %s", settings.OPENAI_MODEL, fallback_model, exc)
+
+        async for token in self._stream_model(
+            async_openai_client, fallback_model or settings.OPENAI_MODEL, messages
+        ):
+            yield token
+
+    @staticmethod
+    async def _stream_model(
+        client: AsyncOpenAI,
+        model: str,
+        messages: list[dict[str, str]],
+    ) -> AsyncGenerator[str, None]:
+        response_stream = await client.chat.completions.create(
+            model=model,
+            messages=messages,  # type: ignore[arg-type]
             max_tokens=settings.OPENAI_MAX_TOKENS,
             temperature=settings.OPENAI_TEMPERATURE,
             stream=True,

@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     # most interview coaching tasks. Upgrade to gpt-4o for harder topics.
     OPENAI_MODEL: str = "gpt-4o-mini"
 
+    # Used when the provider refuses a request to OPENAI_MODEL, for example at a
+    # rate limit. Groq counts its limits per model, so a second one keeps the app going.
+    OPENAI_FALLBACK_MODEL: str | None = None
+
     # Maximum tokens the model can generate in its response.
     # This does NOT include prompt tokens — it's output-only.
     # 1024 is ~750 words, plenty for an interview question + explanation.

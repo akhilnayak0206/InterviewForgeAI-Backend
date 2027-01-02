@@ -12,6 +12,7 @@ from app.core.openai_client import openai_client
 from app.models.base import MessageRole
 from app.models.message import Message
 from app.models.session import InterviewSession
+from app.observability.ai_usage import set_ai_usage_owner, timed_ai_call
 from app.prompts import build_interviewer_system_prompt
 from app.core.providers import get_provider
 from app.core.sse import sse_event
@@ -37,6 +38,8 @@ def chat(
         6. Save AI response
         7. Return response + token usage
     """
+
+    set_ai_usage_owner(interview_session.user_id, interview_session.id)
 
     # Save the user's message first so it becomes part of history.
     _save_message(
@@ -172,12 +175,15 @@ def _call_openai(
     Execute a chat completion request.
     """
 
-    response = openai_client.chat.completions.create(
-        model=settings.OPENAI_MODEL,
-        messages=messages,
-        max_tokens=settings.OPENAI_MAX_TOKENS,
-        temperature=settings.OPENAI_TEMPERATURE,
-    )
+    with timed_ai_call("chat", settings.OPENAI_MODEL) as used:
+        response = openai_client.chat.completions.create(
+            model=settings.OPENAI_MODEL,
+            messages=messages,
+            max_tokens=settings.OPENAI_MAX_TOKENS,
+            temperature=settings.OPENAI_TEMPERATURE,
+        )
+        used["input_tokens"] = response.usage.prompt_tokens
+        used["output_tokens"] = response.usage.completion_tokens
 
     content = response.choices[0].message.content or ""
 
@@ -213,6 +219,8 @@ async def stream_chat(
         is raised. The finally block saves whatever was collected so
         the partial response isn't lost.
     """
+
+    set_ai_usage_owner(interview_session.user_id, interview_session.id)
 
     # — Pre-stream: save user message + prepare context ——————————
 

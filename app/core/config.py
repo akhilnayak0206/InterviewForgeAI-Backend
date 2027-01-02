@@ -52,6 +52,19 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # US dollars per million tokens: (input, output). Used to estimate the cost of AI calls.
+    # Prices change: check https://groq.com/pricing and https://openrouter.ai/models.
+    # Override with JSON, for example AI_PRICES={"my-model": [0.1, 0.5]}
+    AI_PRICES: dict[str, tuple[float, float]] = {
+        "openai/gpt-oss-120b": (0.15, 0.60),
+        "openai/gpt-oss-20b": (0.075, 0.30),
+        "baai/bge-m3": (0.01, 0.0),
+    }
+
+    # A monitoring tool reads /metrics with "Authorization: Bearer <this>".
+    # Without a token the page does not exist.
+    METRICS_TOKEN: str | None = None
+
     # — Provider Configuration ——————————————————
     # Which LLM provider to use for streaming. Supported values:
     #   "openai"    → OpenAI or any OpenAI-compatible API (e.g. Groq)

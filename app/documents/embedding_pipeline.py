@@ -33,6 +33,7 @@ from app.documents.chunking import ChunkResult, chunk_text
 from app.documents.embedding_service import EmbeddingError, embed_texts
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
+from app.observability.ai_usage import set_ai_usage_owner
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,7 @@ def embed_document(
         )
 
         # -- Step 5: Embed all chunks --
+        set_ai_usage_owner(document.user_id, document.session_id)
         chunk_texts = [c.chunk_text for c in chunks]
         embedding_result = embed_texts(chunk_texts)
 

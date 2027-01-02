@@ -29,6 +29,7 @@ import openai
 
 from app.core.config import settings
 from app.core.embedding_client import embedding_client
+from app.observability.ai_usage import timed_ai_call
 
 logger = logging.getLogger(__name__)
 
@@ -162,11 +163,14 @@ def _embed_batch_with_retry(
 
     for attempt in range(max_retries + 1):
         try:
-            response = client.embeddings.create(
-                input=texts,
-                model=model,
-                encoding_format="float",
-            )
+            with timed_ai_call("embedding", model) as used:
+                response = client.embeddings.create(
+                    input=texts,
+                    model=model,
+                    encoding_format="float",
+                )
+                if response.usage:
+                    used["input_tokens"] = response.usage.total_tokens
 
             embeddings = [item.embedding for item in response.data]
 

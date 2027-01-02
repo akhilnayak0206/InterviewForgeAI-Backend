@@ -36,6 +36,16 @@ uv run uvicorn app.main:app --reload
 http://127.0.0.1:8000/
 ```
 
+## Backup and restore
+
+```bash
+./scripts/backup.sh                       # saved in ~/forgeai-backups/<date and time>
+./scripts/restore.sh --check <folder>     # proves that a backup works, changes nothing
+./scripts/restore.sh <folder>             # goes back to it, asks first
+```
+
+Make a backup before every update. `.env.docker` is not part of it: keep your keys somewhere safe.
+
 ## Notes
 
 - `uv run` ensures the command runs inside the project-managed environment.

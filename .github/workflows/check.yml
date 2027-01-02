@@ -1,0 +1,33 @@
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: forgeai
+          POSTGRES_PASSWORD: forgeai
+          POSTGRES_DB: test
+        ports: ["5544:5432"]
+        options: --health-cmd "pg_isready -U forgeai -d test" --health-interval 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6391:6379"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - name: Lint (real mistakes only, not style)
+        run: uv run ruff check app tests --select E9,F63,F7,F82
+      - name: Tests (no real AI)
+        run: uv run pytest -q

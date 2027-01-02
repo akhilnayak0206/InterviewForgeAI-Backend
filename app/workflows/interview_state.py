@@ -5,8 +5,8 @@ Interview Workflow State
 This TypedDict is the **single source of truth** for the entire interview.
 
 State evolves across multiple turns:
-    Turn 1: resume → analysis → skills → difficulty → question → PAUSE
-    Turn 2: answer → evaluation → feedback → question → PAUSE
+    Turn 1: resume → analysis → difficulty → question → PAUSE
+    Turn 2: answer → evaluation → feedback + question → PAUSE
     ...
     Turn N: answer → evaluation → feedback → report → END
 
@@ -45,7 +45,8 @@ class InterviewState(TypedDict, total=False):
     resume_text: str
     resume_analysis: str
     skills: list[str]
-    difficulty: str
+    years_of_experience: float
+    difficulty: str  # changes with the scores
 
     # -- Retrieved Context (set by retrieve_context node, read by LLM nodes) --
     # Populated from vector search over the user's indexed documents.

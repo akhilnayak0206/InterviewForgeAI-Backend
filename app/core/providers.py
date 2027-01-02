@@ -23,6 +23,7 @@ from openai import APIError, AsyncOpenAI
 
 from app.core.config import settings
 from app.core.openai_client import async_openai_client
+from app.observability.ai_usage import timed_ai_call
 
 logger = logging.getLogger(__name__)
 
@@ -82,23 +83,29 @@ class OpenAIProvider(BaseProvider):
         model: str,
         messages: list[dict[str, str]],
     ) -> AsyncGenerator[str, None]:
-        response_stream = await client.chat.completions.create(
-            model=model,
-            messages=messages,  # type: ignore[arg-type]
-            max_tokens=settings.OPENAI_MAX_TOKENS,
-            temperature=settings.OPENAI_TEMPERATURE,
-            stream=True,
-        )
+        with timed_ai_call("chat", model) as used:
+            response_stream = await client.chat.completions.create(
+                model=model,
+                messages=messages,  # type: ignore[arg-type]
+                max_tokens=settings.OPENAI_MAX_TOKENS,
+                temperature=settings.OPENAI_TEMPERATURE,
+                stream=True,
+                stream_options={"include_usage": True},
+            )
 
-        async for chunk in response_stream:
-            if not chunk.choices:
-                continue
+            async for chunk in response_stream:
+                if chunk.usage:
+                    used["input_tokens"] = chunk.usage.prompt_tokens
+                    used["output_tokens"] = chunk.usage.completion_tokens
 
-            choice = chunk.choices[0]
-            token = choice.delta.content
+                if not chunk.choices:
+                    continue
 
-            if token:
-                yield token
+                choice = chunk.choices[0]
+                token = choice.delta.content
+
+                if token:
+                    yield token
 
 
 class AnthropicProvider(BaseProvider):

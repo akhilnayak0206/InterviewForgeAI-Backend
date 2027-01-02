@@ -31,6 +31,7 @@ class FakeLLM:
         self.prompts.append(prompt)
         await asyncio.sleep(self.seconds)
         replies = {
+            "Extract the top 5": AIMessage("FastAPI, Redis"),
             "preparing an interview": CandidateProfile(
                 summary="Backend", years_of_experience=6, skills=["Python", "FastAPI"]
             ),

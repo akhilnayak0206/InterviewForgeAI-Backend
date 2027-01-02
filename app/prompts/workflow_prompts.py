@@ -15,6 +15,16 @@ LLM avoids repeating topics.
 
 from __future__ import annotations
 
+# — Node: Retrieve Context ——————————————————
+
+EXTRACT_REQUIREMENTS_PROMPT = """Extract the top 5 key technical skills and requirements from this job description.
+Return them as a comma-separated list, nothing else. Be concise.
+
+{data_rule}
+
+JOB DESCRIPTION:
+{jd_text}"""
+
 # — Node: Analyze Resume ——————————————————
 
 ANALYZE_RESUME_PROMPT = """You are a senior technical recruiter preparing an interview.

@@ -20,6 +20,7 @@ Node categories:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 
@@ -34,6 +35,7 @@ from app.models.session import InterviewSession
 from app.prompts.workflow_prompts import (
     ANALYZE_RESUME_PROMPT,
     EVALUATE_ANSWER_PROMPT,
+    EXTRACT_REQUIREMENTS_PROMPT,
     GENERATE_FEEDBACK_PROMPT,
     GENERATE_QUESTION_PROMPT,
     GENERATE_REPORT_PROMPT,
@@ -143,100 +145,69 @@ def persist_results(state: InterviewState) -> dict:
 
 
 async def retrieve_context(state: InterviewState) -> dict:
-    """Retrieve resume chunks most relevant to the job description.
+    """Find the parts of the resume that matter for the job.
 
-    Reads: user_id
-    Writes: resume_context
+    Reads: user_id, session_id, jd_context
+    Writes: resume_context, jd_context
 
     Flow:
-        1. Get JD chunks (if available)
-        2. Use LLM to extract key requirements from JD
-        3. Query resume with those requirements (semantic search)
-        4. Build resume_context from matched chunks
-        5. Return context for LLM nodes to use
+        1. Get the job description's chunks (if there is one)
+        2. AI lists its key requirements. This happens once per interview: later turns
+           keep the result, which is saved with the interview
+        3. Search the resume for those requirements
 
-    Fallback: if no JD or no resume chunks match, returns empty string.
-    LLM nodes proceed without RAG context and fall back to raw resume_text.
+    Without documents, or when something fails, the interview goes on with the raw resume.
+
+    Database and search calls block, so they run in threads. Otherwise one slow search
+    would stop the whole API for everyone.
     """
-    logger.info("Node: retrieve_context - starting")
+    if state.get("jd_context"):
+        return {}
 
     user_id = uuid.UUID(state["user_id"])
-    session_id = uuid.UUID(state["session_id"]) if state.get("session_id") else None
-    try:
+    session_id = uuid.UUID(state["session_id"])
+
+    def first_chunks(document_type: DocumentType, top_k: int):
         with SessionLocal() as db:
-            # Step 1: Get JD chunks (to understand what the role requires)
-            jd_chunks = retrieve_by_document_type(
+            return retrieve_by_document_type(
                 db=db,
                 user_id=user_id,
-                document_type=DocumentType.job_description,
+                document_type=document_type,
                 session_id=session_id,
-                top_k=8,
+                top_k=top_k,
             )
 
-            resume_chunks = []
-            jd_query = None
-
-            # Step 2: If we have a JD, use LLM to extract key requirements
-            if jd_chunks:
-                jd_text = "\n".join([chunk.chunk_text for chunk in jd_chunks])
-
-                # LLM extracts key skills/requirements from JD
-                extraction_prompt = f"""Extract the top 5 key technical skills and requirements from this job description.
-                Return as a comma-separated list, nothing else. Be concise.
-
-                {DATA_RULE}
-
-                JOB DESCRIPTION:
-                {as_data(jd_text, source="job description")}"""
-
-                find_injection(jd_text, source="job description")
-                jd_query = await ask(extraction_prompt, simple=True)
-
-                # Step 3: Query resume with JD requirements (semantic search)
-                resume_chunks = retrieve_by_query(
-                    db=db,
-                    query=jd_query,
-                    user_id=user_id,
-                    document_type=DocumentType.resume,
-                    session_id=session_id,
-                    top_k=10,
-                )
-            else:
-                # No JD: fall back to getting all resume chunks in order
-                resume_chunks = retrieve_by_document_type(
-                    db=db,
-                    user_id=user_id,
-                    document_type=DocumentType.resume,
-                    session_id=session_id,
-                    top_k=10,
-                )
-
-            # Step 4: Build resume_context from matched chunks
-            resume_context = build_context(resume_chunks)
-
-            logger.info(
-                "Node: retrieve_context - resume_chunks=%d | resume_ctx_len=%d | has_jd=%s",
-                len(resume_chunks),
-                len(resume_context),
-                bool(jd_query),
+    def matching_resume_chunks(query: str):
+        with SessionLocal() as db:
+            return retrieve_by_query(
+                db=db,
+                query=query,
+                user_id=user_id,
+                document_type=DocumentType.resume,
+                session_id=session_id,
+                top_k=10,
             )
 
-            return {
-                "resume_context": resume_context,
-                "jd_context": jd_query or "",  # Extracted JD requirements (for reference)
-            }
+    try:
+        requirements = ""
+        if jd_chunks := await asyncio.to_thread(first_chunks, DocumentType.job_description, 8):
+            jd_text = "\n".join(chunk.chunk_text for chunk in jd_chunks)
+            find_injection(jd_text, source="job description")
+            requirements = await ask(
+                EXTRACT_REQUIREMENTS_PROMPT.format(
+                    data_rule=DATA_RULE, jd_text=as_data(jd_text, source="job description")
+                ),
+                simple=True,
+            )
+            resume_chunks = await asyncio.to_thread(matching_resume_chunks, requirements)
+        else:
+            resume_chunks = await asyncio.to_thread(first_chunks, DocumentType.resume, 10)
 
-    except Exception as e:
-        # Retrieval failure should NOT crash the interview.
-        # Log the error and proceed without context.
-        logger.warning(
-            "Node: retrieve_context - failed, proceeding without RAG | error=%s",
-            str(e),
-        )
-        return {
-            "resume_context": "",
-            "jd_context": "",
-        }
+        return {"resume_context": build_context(resume_chunks), "jd_context": requirements}
+
+    except Exception as exc:
+        logger.warning("Node: retrieve_context - going on without | error=%s", type(exc).__name__)
+        return {"resume_context": "", "jd_context": ""}
 
 
 # ============================================================

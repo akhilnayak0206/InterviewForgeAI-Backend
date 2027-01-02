@@ -42,7 +42,7 @@ WHY THERE IS NO SUPERVISOR AND THERE ARE NO SEPARATE AGENTS:
     output shape (contracts.py), a model that fits the task, and a limit on every loop.
 
 LIMITS:
-    An interview with N questions makes at most 4N + 3 AI calls when nothing is retried.
+    An interview with N questions makes at most 3N + 3 AI calls when nothing is retried.
     N is at most 20, each call has a time limit, and an unusable answer is asked for once more.
 
 CHECKPOINTING:

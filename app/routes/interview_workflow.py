@@ -16,6 +16,7 @@ from app.core.sse import sse_error, sse_event
 from app.db.session import get_db
 from app.models.base import MessageRole
 from app.models.user import User
+from app.redis.deps import rate_limit_chat
 from app.schemas.message import MessageCreate
 from app.services import message_service, session_service
 
@@ -28,6 +29,10 @@ router = APIRouter(
     tags=["interview-workflow"],
 )
 
+# Both are saved as messages, which end at this length. The website shows the same limit.
+MAX_TEXT_CHARS = 50_000
+
+
 class InterviewTurnRequest(BaseModel):
     """
     Request body for an interview turn.
@@ -39,12 +44,14 @@ class InterviewTurnRequest(BaseModel):
     resume_text: Optional[str] = Field(
         default=None,
         min_length=50,
+        max_length=MAX_TEXT_CHARS,
         description="Resume text — required on the first turn only",
     )
 
     answer: Optional[str] = Field(
         default=None,
         min_length=1,
+        max_length=MAX_TEXT_CHARS,
         description="Answer to the current question — required on subsequent turns",
     )
 
@@ -221,6 +228,7 @@ async def get_interview(
 @router.post(
     "",
     summary="Run one interview turn (start or answer)",
+    dependencies=[Depends(rate_limit_chat)],
 )
 async def interview_turn(
     session_id: uuid.UUID,

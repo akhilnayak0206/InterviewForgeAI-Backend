@@ -19,6 +19,7 @@ from app.documents.schemas import (
 from app.jobs.enums import JobType
 from app.jobs.queue import enqueue_job
 from app.models.user import User
+from app.redis.deps import rate_limit_embed
 from app.schemas.job import JobResponse
 from app.services import job as job_service
 
@@ -153,6 +154,7 @@ def delete_document(
     response_model=JobResponse,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Queue a document for embedding (background job)",
+    dependencies=[Depends(rate_limit_embed)],
 )
 async def embed_document(
     document_id: uuid.UUID,

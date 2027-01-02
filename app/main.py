@@ -1,19 +1,23 @@
 import logging
 import os
+import secrets
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.database import engine
-from app.core.graph import close_checkpointer, init_checkpointer
+from app.core.graph import close_checkpointer, get_interview_graph, init_checkpointer
 from app.documents.router import router as document_router
 from app.jobs.queue import close_arq_pool
+from app.observability.logs import configure_logging, request_id
+from app.observability.requests import RequestLogMiddleware
 from app.redis.client import close_redis_pool, init_redis_pool
 from app.routes import (
     auth_router,
@@ -22,6 +26,7 @@ from app.routes import (
     job_router,
     message_router,
     session_router,
+    usage_router,
     user_router,
 )
 
@@ -34,6 +39,7 @@ ALLOWED_ORIGINS = os.getenv(
     "http://localhost:3000",
 ).split(",")
 
+configure_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -84,7 +90,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+
+# Added last, so it is the outermost and also sees what CORS answers.
+app.add_middleware(RequestLogMiddleware)
 
 
 @app.exception_handler(RequestValidationError)
@@ -105,11 +115,14 @@ async def global_exception_handler(
     request: Request,
     exc: Exception,
 ):
+    logger.error("Unexpected error | path=%s", request.url.path, exc_info=exc)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
             "detail": "Internal server error",
         },
+        # This answer is made outside the middleware, so it needs the id here.
+        headers={"X-Request-ID": request_id.get()},
     )
 
 
@@ -154,6 +167,12 @@ app.include_router(
 )
 
 
+app.include_router(
+    usage_router,
+    prefix=settings.API_V1_STR,
+)
+
+
 @app.get("/")
 def root():
     return {"message": "Hello from InterviewForgeAI backend"}
@@ -186,6 +205,35 @@ def health_check():
 
     status_code = 200 if checks["status"] == "healthy" else 503
     return JSONResponse(content=checks, status_code=status_code)
+
+
+@app.get("/ready")
+def readiness_check():
+    """Can this instance take requests? /health says whether it runs at all.
+
+    A load balancer stops sending requests while this is 503, but does not restart the app.
+    """
+    checks = {"database": True, "interviews": True}
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception:
+        checks["database"] = False
+    try:
+        get_interview_graph()
+    except RuntimeError:
+        checks["interviews"] = False
+    ready = all(checks.values())
+    return JSONResponse({"ready": ready, **checks}, status_code=200 if ready else 503)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics(request: Request):
+    expected = f"Bearer {settings.METRICS_TOKEN}"
+    given = request.headers.get("authorization", "")
+    if not settings.METRICS_TOKEN or not secrets.compare_digest(given.encode(), expected.encode()):
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 if __name__ == "__main__":

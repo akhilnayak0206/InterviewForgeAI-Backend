@@ -21,6 +21,7 @@ from app.schemas.message import MessageCreate
 from app.services import message_service, session_service
 
 from app.core.graph import get_interview_graph
+from app.observability.ai_usage import AIUsageRecorder, set_ai_usage_owner
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +117,8 @@ async def _stream_interview_turn(
       - Checkpoint exists without interrupt → the last turn failed → continue it, body is ignored
     """
 
-    config = {"configurable": {"thread_id": session_id}}
+    config = {"configurable": {"thread_id": session_id}, "callbacks": [AIUsageRecorder()]}
+    set_ai_usage_owner(uuid.UUID(user_id), uuid.UUID(session_id))
 
     try:
         # Check if there's an existing checkpoint with a pending interrupt

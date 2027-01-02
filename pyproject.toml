@@ -30,6 +30,7 @@ dependencies = [
     "tiktoken>=0.7.0",
     "arq>=0.26.0",
     "redis[hiredis]>=5.0.0",
+    "prometheus-client>=0.27.0",
 ]
 
 [project.optional-dependencies] 

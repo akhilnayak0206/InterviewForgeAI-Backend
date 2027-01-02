@@ -28,6 +28,7 @@ import logging
 
 from app.jobs.queue import get_redis_settings
 from app.jobs.tasks import execute_job
+from app.observability.logs import configure_logging, request_id
 
 logger = logging.getLogger(__name__)
 
@@ -38,11 +39,13 @@ async def on_startup(ctx: dict) -> None:
     Use this for one-time initialization: logging, health checks,
     verifying DB connectivity.
     """
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-    )
+    configure_logging()
     logger.info("Worker started — ready to process jobs")
+
+
+async def on_job_start(ctx: dict) -> None:
+    """Put the job's id on every log line it writes."""
+    request_id.set(f"job-{ctx['job_id'][:12]}")
 
 
 async def on_shutdown(ctx: dict) -> None:
@@ -69,6 +72,7 @@ class WorkerSettings:
 
     # Lifecycle hooks
     on_startup = on_startup
+    on_job_start = on_job_start
     on_shutdown = on_shutdown
 
     # — Concurrency —

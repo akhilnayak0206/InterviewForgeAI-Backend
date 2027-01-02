@@ -90,6 +90,7 @@ from app.core.deps import get_current_active_user
 from app.core.security import create_access_token
 from app.db.session import get_db
 from app.models.user import User
+from app.redis.deps import rate_limit_auth
 from app.schemas.auth import Token
 from app.schemas.user import UserCreate, UserResponse
 from app.services import user_service
@@ -105,6 +106,7 @@ router = APIRouter(
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Register a new user account",
+    dependencies=[Depends(rate_limit_auth)],
 )
 def signup(
     user_in: UserCreate,
@@ -135,6 +137,7 @@ def signup(
     "/login",
     response_model=Token,
     summary="Login and receive an access token",
+    dependencies=[Depends(rate_limit_auth)],
 )
 def login(
     form_data: OAuth2PasswordRequestForm = Depends(),

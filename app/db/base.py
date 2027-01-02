@@ -16,4 +16,5 @@ SQLModel.metadata.naming_convention = {
 
 # Import all SQLModel table classes so they register themselves on
 # SQLModel.metadata. Keep this import below the naming convention.
+import app.evaluation.models  # noqa: F401, E402
 import app.models  # noqa: F401, E402

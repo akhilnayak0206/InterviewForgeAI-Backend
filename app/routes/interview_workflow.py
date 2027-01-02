@@ -16,10 +16,12 @@ from app.core.sse import sse_error, sse_event
 from app.db.session import get_db
 from app.models.base import MessageRole
 from app.models.user import User
+from app.redis.deps import rate_limit_chat
 from app.schemas.message import MessageCreate
 from app.services import message_service, session_service
 
 from app.core.graph import get_interview_graph
+from app.observability.ai_usage import AIUsageRecorder, set_ai_usage_owner
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +29,10 @@ router = APIRouter(
     prefix="/sessions/{session_id}/interview",
     tags=["interview-workflow"],
 )
+
+# Both are saved as messages, which end at this length. The website shows the same limit.
+MAX_TEXT_CHARS = 50_000
+
 
 class InterviewTurnRequest(BaseModel):
     """
@@ -39,12 +45,14 @@ class InterviewTurnRequest(BaseModel):
     resume_text: Optional[str] = Field(
         default=None,
         min_length=50,
+        max_length=MAX_TEXT_CHARS,
         description="Resume text — required on the first turn only",
     )
 
     answer: Optional[str] = Field(
         default=None,
         min_length=1,
+        max_length=MAX_TEXT_CHARS,
         description="Answer to the current question — required on subsequent turns",
     )
 
@@ -109,7 +117,8 @@ async def _stream_interview_turn(
       - Checkpoint exists without interrupt → the last turn failed → continue it, body is ignored
     """
 
-    config = {"configurable": {"thread_id": session_id}}
+    config = {"configurable": {"thread_id": session_id}, "callbacks": [AIUsageRecorder()]}
+    set_ai_usage_owner(uuid.UUID(user_id), uuid.UUID(session_id))
 
     try:
         # Check if there's an existing checkpoint with a pending interrupt
@@ -172,7 +181,8 @@ async def _stream_interview_turn(
 
     except Exception as exc:
         logger.exception("Interview workflow failed | session=%s: %s", session_id, exc)
-        yield sse_error(f"Workflow failed: {exc!s}")
+        # The details are in the log. They can contain parts of a prompt.
+        yield sse_error("The AI could not finish this step. Please try again.")
 
 def _sanitize_output(node_output: dict | None | tuple) -> dict:
     """
@@ -221,6 +231,7 @@ async def get_interview(
 @router.post(
     "",
     summary="Run one interview turn (start or answer)",
+    dependencies=[Depends(rate_limit_chat)],
 )
 async def interview_turn(
     session_id: uuid.UUID,

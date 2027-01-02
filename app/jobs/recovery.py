@@ -4,12 +4,10 @@ This module provides recovery functions for jobs that get stuck due to
 worker crashes, database failures, or other infrastructure problems.
 
 Usage:
-    Run the recovery sweep periodically (e.g., every 5 minutes via
-    ARQ's cron functionality or a manual script):
+    The worker runs recover_jobs() at startup and every 5 minutes (see worker.py).
+    To run it by hand:
 
         python -m app.jobs.recovery
-
-    Or call recover_stuck_jobs() from a health-check endpoint.
 
 Design decisions:
     - Stuck jobs are reset to FAILED (not PENDING) so the retry
@@ -23,16 +21,30 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 
 from app.db.session import SessionLocal
-from app.jobs.enums import JobStatus
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
+from app.jobs.enums import JobStatus, JobType
 from app.jobs.queue import enqueue_job
 from app.services import job as job_service
 
 logger = logging.getLogger(__name__)
 
 
-async def recover_stuck_jobs(stuck_threshold_minutes: int = 30) -> int:
+# A job is stopped after 5 minutes (job_timeout in worker.py), so one that has been
+# running for longer than this has lost its worker.
+STUCK_AFTER_MINUTES = 10
+
+
+async def recover_jobs(ctx: dict | None = None) -> None:
+    """Both sweeps, as one scheduled task."""
+    await recover_stuck_jobs()
+    await requeue_failed_jobs()
+
+
+async def recover_stuck_jobs(stuck_threshold_minutes: int = STUCK_AFTER_MINUTES) -> int:
     """Find and reset jobs stuck in RUNNING status.
 
     A job is "stuck" if it's been RUNNING for longer than the threshold.
@@ -79,6 +91,14 @@ async def recover_stuck_jobs(stuck_threshold_minutes: int = 30) -> int:
                     job_type=job.job_type,
                     defer_seconds=backoff,
                 )
+
+            elif job.job_type == JobType.embed_document:
+                # Given up: let the user see it and try again, instead of waiting forever.
+                document = db.get(Document, uuid.UUID(job.payload["document_id"]))
+                if document and document.status == DocumentStatus.embedding:
+                    document.status = DocumentStatus.failed
+                    document.error_message = "Preparing this document was interrupted."
+                    db.commit()
 
             recovered += 1
             logger.info(

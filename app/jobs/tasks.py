@@ -25,11 +25,16 @@ Idempotency (Part 9):
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
+from sqlalchemy import text
+
+from app.core.database import engine
 from app.db.session import SessionLocal
 from app.documents import embedding_pipeline
 from app.documents.models import Document
@@ -43,6 +48,27 @@ logger = logging.getLogger(__name__)
 # Maps JobType → handler function. The worker dispatcher uses this.
 # Adding a new job type? Add the handler here and implement the function below.
 TASK_REGISTRY: dict[str, Callable[..., Any]] = {}
+
+
+@contextmanager
+def only_one_at_a_time(name: str, *, wait_seconds: int = 120) -> Iterator[None]:
+    """Hold a PostgreSQL advisory lock, waiting for another holder to finish.
+
+    PostgreSQL drops the lock by itself when the worker's connection ends, so a
+    crashed worker never blocks the next one. A Redis lock would stay until its TTL.
+    """
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        connection.execute(
+            text("SELECT set_config('lock_timeout', :wait, false)"), {"wait": f"{wait_seconds}s"}
+        )
+        connection.execute(text("SELECT pg_advisory_lock(hashtextextended(:n, 0))"), {"n": name})
+        try:
+            yield
+        finally:
+            connection.execute(
+                text("SELECT pg_advisory_unlock(hashtextextended(:n, 0))"), {"n": name}
+            )
+            connection.execute(text("RESET lock_timeout"))
 
 
 def register_task(job_type: JobType):
@@ -83,7 +109,7 @@ def embed_document_task(*, job_id: uuid.UUID, payload: dict) -> dict:
 
     # Each task gets its own DB session. Workers are separate processes
     # and MUST NOT share sessions with FastAPI or other workers.
-    with SessionLocal() as db:
+    with only_one_at_a_time(f"embed:{document_id}"), SessionLocal() as db:
         job_service.update_progress(
             db=db,
             job_id=job_id,
@@ -175,7 +201,9 @@ async def execute_job(ctx: dict, job_id_str: str) -> None:
             return
 
         try:
-            result = handler(job_id=job_id, payload=job.payload)
+            # Handlers are ordinary blocking code. In a thread, the worker's other
+            # jobs and its health check keep running meanwhile.
+            result = await asyncio.to_thread(handler, job_id=job_id, payload=job.payload)
 
             # — Step 4a: Success —
             job_service.mark_completed(db=db, job_id=job_id, result=result)

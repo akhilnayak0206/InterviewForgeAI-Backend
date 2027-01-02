@@ -18,28 +18,32 @@ WORKFLOW:
         ▼           ▼
     FIRST TURN   SUBSEQUENT TURN
         │           │
-    analyze_resume   evaluate_answer
+  analyze_resume   evaluate_answer
         │           │
-    extract_skills   generate_feedback
-        │           │
-    determine_difficulty
-        │           │
-        └─────┬─────┘
-              ▼
-        should_continue
-              │
-        ┌─────┴─────┐
-        ▼           ▼
-     CONTINUE      FINISH
-        │           │
-    generate_question   generate_report
-        │           │
-    persist_question    persist_results
-        │           │
-    wait_for_answer      END
-        │
+  determine_        ├──────────────────┐
+  difficulty        ▼                  ▼  (not after the last answer)
+        │      generate_feedback   generate_question
+        ▼           │                  │
+  generate_question │ last answer      ▼
+        │           ▼             persist_question
+        ▼      generate_report         │
+  persist_question  │                  ▼
+        │           ▼             wait_for_answer
+        ▼      persist_results
+  wait_for_answer   │
+        │          END
     INTERRUPT
     (pauses, returns question)
+
+WHY THERE IS NO SUPERVISOR AND THERE ARE NO SEPARATE AGENTS:
+    The order of the steps is always the same and two comparisons decide every branch.
+    A supervisor would pay an AI to make those decisions, slower and sometimes wrongly.
+    The steps do use the ideas behind agents: one job each, their own prompt, a fixed
+    output shape (contracts.py), a model that fits the task, and a limit on every loop.
+
+LIMITS:
+    An interview with N questions makes at most 4N + 3 AI calls when nothing is retried.
+    N is at most 20, each call has a time limit, and an unusable answer is asked for once more.
 
 CHECKPOINTING:
     The graph is compiled with a PostgreSQL checkpointer so state
@@ -58,10 +62,11 @@ import logging
 from langgraph.graph import END, START, StateGraph
 
 from app.workflows.interview_nodes import (
+    after_evaluation,
+    after_feedback,
     analyze_resume,
     determine_difficulty,
     evaluate_answer,
-    extract_skills,
     generate_feedback,
     generate_question,
     generate_report,
@@ -70,7 +75,6 @@ from app.workflows.interview_nodes import (
     persist_results,
     retrieve_context,
     route_by_turn,
-    should_continue,
     wait_for_answer,
 )
 from app.workflows.interview_state import InterviewState
@@ -100,7 +104,6 @@ def build_interview_workflow() -> StateGraph:
 
     # LLM nodes — first turn
     workflow.add_node("analyze_resume", analyze_resume)
-    workflow.add_node("extract_skills", extract_skills)
     workflow.add_node("determine_difficulty", determine_difficulty)
 
     # LLM nodes — every turn
@@ -132,22 +135,16 @@ def build_interview_workflow() -> StateGraph:
         },
     )
 
-    # First turn path: analyze → extract → difficulty → should_continue
-    workflow.add_edge("analyze_resume", "extract_skills")
-    workflow.add_edge("extract_skills", "determine_difficulty")
+    # First turn path: analyze → difficulty → question
+    workflow.add_edge("analyze_resume", "determine_difficulty")
     workflow.add_edge("determine_difficulty", "generate_question")
 
-    # Subsequent turn path: evaluate → feedback → should_continue
-    workflow.add_edge("evaluate_answer", "generate_feedback")
-
-    # After feedback, decide whether to continue or finish
+    # Subsequent turn path: evaluate → feedback and next question together
     workflow.add_conditional_edges(
-        "generate_feedback",
-        should_continue,
-        {
-            "continue": "generate_question",
-            "finish": "generate_report",
-        },
+        "evaluate_answer", after_evaluation, ["generate_feedback", "generate_question"]
+    )
+    workflow.add_conditional_edges(
+        "generate_feedback", after_feedback, {"finish": "generate_report", "wait": END}
     )
 
     # Question path: generate → persist → wait for answer (interrupt)

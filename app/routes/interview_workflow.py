@@ -172,7 +172,8 @@ async def _stream_interview_turn(
 
     except Exception as exc:
         logger.exception("Interview workflow failed | session=%s: %s", session_id, exc)
-        yield sse_error(f"Workflow failed: {exc!s}")
+        # The details are in the log. They can contain parts of a prompt.
+        yield sse_error("The AI could not finish this step. Please try again.")
 
 def _sanitize_output(node_output: dict | None | tuple) -> dict:
     """

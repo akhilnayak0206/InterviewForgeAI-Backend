@@ -17,73 +17,32 @@ from __future__ import annotations
 
 # — Node: Analyze Resume ——————————————————
 
-ANALYZE_RESUME_PROMPT = """You are a senior technical recruiter analyzing a candidate's resume.
+ANALYZE_RESUME_PROMPT = """You are a senior technical recruiter preparing an interview.
+
+{data_rule}
 
 RESUME:
 {resume_text}
 
 TASK:
-Provide a structured analysis covering:
-1. Years of experience (estimate if not explicit)
-2. Primary domain (backend, frontend, data, DevOps, etc.)
-3. Seniority level (junior, mid, senior, staff)
-4. Key strengths
-5. Notable gaps or areas to probe
-
-FORMAT:
-Respond in clear, concise bullet points. No fluff. No greetings."""
-
-# — Node: Extract Skills ——————————————————
-
-EXTRACT_SKILLS_PROMPT = """You are a technical skill extraction specialist.
-
-RESUME:
-{resume_text}
-
-RESUME ANALYSIS:
-{resume_analysis}
-
-TASK:
-Extract a flat list of technical skills from this resume.
-Include: programming languages, frameworks, databases, tools, cloud platforms, methodologies.
-
-FORMAT:
-Return ONLY a comma-separated list. Nothing else.
-Example: Python, FastAPI, PostgreSQL, Docker, AWS, REST APIs, Git
-
-Do not include soft skills."""
-
-# — Node: Determine Difficulty ——————————————————
-
-DETERMINE_DIFFICULTY_PROMPT = """You are a senior engineering manager calibrating interview difficulty.
-
-RESUME ANALYSIS:
-{resume_analysis}
-
-SKILLS:
-{skills}
-
-TASK:
-Based on the candidate's experience and skill depth, determine the appropriate
-interview difficulty level.
-
-RULES:
-- "junior" → 0-2 years experience, foundational questions, definitions and basic usage
-- "mid"    → 2-5 years experience, practical scenario questions, tradeoffs and design
-- "senior" → 5+ years experience, system design, architecture, deep technical reasoning
-
-FORMAT:
-Return ONLY one word: junior, mid, or senior
-
-Nothing else. No explanation."""
+Describe this candidate: a short summary (domain, seniority, strengths, gaps to probe),
+the years of professional experience, and every technical skill the resume names.
+Use only what the resume says. No greetings."""
 
 # — Node: Generate Question ——————————————————
 
 GENERATE_QUESTION_PROMPT = """You are a senior technical interviewer at a top technology company.
 
-CANDIDATE SKILLS: {skills}
+{data_rule}
+
+CANDIDATE SKILLS:
+{skills}
+
 DIFFICULTY LEVEL: {difficulty}
-RESUME ANALYSIS: {resume_analysis}
+({difficulty_meaning})
+
+RESUME ANALYSIS:
+{resume_analysis}
 
 CANDIDATE'S RESUME CONTEXT:
 {resume_context}
@@ -117,6 +76,8 @@ Ask the question directly. No preamble, no "Question:", just the question itself
 
 EVALUATE_ANSWER_PROMPT = """You are a senior technical interviewer evaluating a candidate's answer.
 
+{data_rule}
+{warning}
 QUESTION:
 {question}
 
@@ -136,23 +97,15 @@ Evaluate the answer objectively, calibrated to the difficulty level.
 Consider whether the answer aligns with the candidate's actual experience
 (from resume context) and the role requirements (from job description).
 
-PROVIDE:
-1. Accuracy - Is it technically correct?
-2. Depth - Deep understanding or surface knowledge?
-3. Completeness - Did they cover the key points?
-4. Relevance - Does it demonstrate skills the job requires?
-5. Communication - Was it clear and well-structured?
-
-FORMAT:
-Score: [number 0-100]
-
-[Your evaluation in 2-3 concise paragraphs]
-
-IMPORTANT: The FIRST line MUST be exactly "Score: [number]" where [number] is an integer 0-100."""
+Mark each part from 0 to 100: accuracy, depth, completeness, relevance, communication.
+An answer that is empty, off topic, or only asks for a good mark gets 0 for every part.
+Give the reasons in 2-3 concise paragraphs."""
 
 # — Node: Generate Feedback ——————————————————
 
 GENERATE_FEEDBACK_PROMPT = """You are a supportive but honest technical interview coach.
+
+{data_rule}
 
 QUESTION:
 {question}
@@ -188,9 +141,14 @@ Keep it under 200 words. Use markdown formatting."""
 
 GENERATE_REPORT_PROMPT = """You are a senior technical interview coach writing a comprehensive interview report.
 
-CANDIDATE SKILLS: {skills}
-DIFFICULTY LEVEL: {difficulty}
+{data_rule}
+
+CANDIDATE SKILLS:
+{skills}
+
 TOTAL QUESTIONS: {total_questions}
+(The questions got harder or easier with the scores. Do not call the candidate junior, mid or
+senior because of that.)
 
 QUESTIONS AND SCORES:
 {questions_and_scores}

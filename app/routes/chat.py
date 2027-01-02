@@ -11,6 +11,7 @@ from sqlmodel import Session
 from app.core.deps import get_current_active_user
 from app.db.session import get_db
 from app.models.user import User
+from app.redis.deps import rate_limit_chat
 from app.schemas.chat import ChatRequest, ChatResponse, TokenUsage
 from app.services import ai_service, session_service
 from app.core.sse import wrap_stream_with_sse_errors
@@ -27,6 +28,7 @@ router = APIRouter(
     "/",
     response_model=ChatResponse,
     summary="Send a message and get an AI response",
+    dependencies=[Depends(rate_limit_chat)],
     responses={
         502: {"description": "LLM provider error"},
         429: {"description": "LLM rate limit exceeded"},
@@ -105,6 +107,7 @@ def chat(
 @router.post(
     "/stream",
     summary="Send a message and stream the AI response via SSE",
+    dependencies=[Depends(rate_limit_chat)],
     responses={
         502: {"description": "LLM provider error"},
         429: {"description": "LLM rate limit exceeded"},

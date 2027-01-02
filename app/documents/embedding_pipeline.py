@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 # extraction failed is 'failed' too, but it has no extracted_text and is still rejected.
 EMBEDDABLE_STATUSES = (DocumentStatus.processed, DocumentStatus.indexed, DocumentStatus.failed)
 
+# A worker that stops halfway leaves the document on 'embedding'. The next job may take it over:
+# jobs hold a lock per document, so reaching the pipeline means nobody else is working on it.
+RESUMABLE_STATUSES = (*EMBEDDABLE_STATUSES, DocumentStatus.embedding)
+
 
 def has_text(document: Document) -> bool:
     return bool(document.extracted_text and document.extracted_text.strip())
@@ -72,7 +76,8 @@ def embed_document(
     """Run the full embedding pipeline for a single document.
 
     Preconditions:
-        - document.status must be 'processed', 'indexed' (re-indexing) or 'failed' (retry).
+        - document.status must be 'processed', 'indexed' (re-indexing), 'failed' (retry)
+          or 'embedding' (left behind by a worker that stopped).
         - document.extracted_text must not be empty.
 
     Flow:
@@ -100,14 +105,14 @@ def embed_document(
     doc_id = document.id
 
     # -- Step 1: Validate preconditions --
-    if document.status not in EMBEDDABLE_STATUSES:
+    if document.status not in RESUMABLE_STATUSES:
         return PipelineResult(
             success=False,
             document_id=doc_id,
             chunks_created=0,
             total_tokens=0,
             error=(
-                f"Document status must be 'processed', 'indexed' or 'failed' for embedding, "
+                f"Document status must be one of {[s.value for s in RESUMABLE_STATUSES]}, "
                 f"got '{document.status}'"
             ),
         )

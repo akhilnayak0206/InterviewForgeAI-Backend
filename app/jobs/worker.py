@@ -26,7 +26,10 @@ from __future__ import annotations
 
 import logging
 
+from arq import cron
+
 from app.jobs.queue import get_redis_settings
+from app.jobs.recovery import recover_jobs
 from app.jobs.tasks import execute_job
 from app.observability.logs import configure_logging, request_id
 
@@ -66,6 +69,10 @@ class WorkerSettings:
     # Functions the worker can execute. We use a single dispatch
     # function that routes to the correct handler based on job_type.
     functions = [execute_job]
+
+    # Look for jobs that a crash or a Redis outage left behind: at startup and every
+    # five minutes. ARQ makes sure only one worker runs each sweep.
+    cron_jobs = [cron(recover_jobs, minute=set(range(0, 60, 5)), run_at_startup=True)]
 
     # Redis connection settings
     redis_settings = get_redis_settings()

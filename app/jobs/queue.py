@@ -80,9 +80,10 @@ async def enqueue_job(
     Returns:
         The ARQ job ID if enqueued, None if enqueue failed.
     """
-    pool = await get_arq_pool()
-
     try:
+        # Inside the try: without Redis the job stays in PostgreSQL and recovery queues it later.
+        pool = await get_arq_pool()
+
         arq_job = await pool.enqueue_job(
             "execute_job",  # The single ARQ handler function
             str(job_id),

@@ -237,17 +237,22 @@ def get_jobs_by_user(
     return items, total
 
 
-def get_retryable_jobs(*, db: Session, limit: int = 50) -> Sequence[Job]:
-    """Fetch jobs in FAILED status that can be retried.
+def get_retryable_jobs(
+    *, db: Session, older_than_minutes: int = 5, limit: int = 50
+) -> Sequence[Job]:
+    """Fetch jobs that wait for a worker but are not in the queue.
 
-    Used by the recovery sweep to re-enqueue failed jobs.
-    Only returns jobs where attempts < max_attempts.
+    PENDING: never queued, for example because Redis was down.
+    FAILED: the retry was never queued.
+    A change in the last few minutes means the job is probably still in the queue.
     """
+    cutoff = datetime.now(UTC) - timedelta(minutes=older_than_minutes)
     stmt = (
         select(Job)
         .where(
-            Job.status == JobStatus.failed,
+            Job.status.in_([JobStatus.pending, JobStatus.failed]),
             Job.attempts < Job.max_attempts,
+            Job.updated_at < cutoff,
         )
         .order_by(Job.created_at.asc())
         .limit(limit)

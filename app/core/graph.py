@@ -7,6 +7,8 @@ provides FastAPI dependencies for accessing compiled workflow graphs.
 import re
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 from app.core.config import settings
 from app.workflows.interview_graph import build_interview_workflow
@@ -18,7 +20,7 @@ def _pg_conn_string(url: str) -> str:
 
 
 # Module-level shared checkpointer and graph registry (initialized in main.py lifespan)
-_checkpointer_cm = None
+_pool: AsyncConnectionPool | None = None
 _checkpointer = None
 _graphs: dict[str, object] = {}
 
@@ -29,11 +31,21 @@ async def init_checkpointer():
 
     Call this from FastAPI lifespan during startup.
     """
-    global _checkpointer_cm, _checkpointer, _graphs
+    global _pool, _checkpointer, _graphs
 
-    conn_string = _pg_conn_string(settings.DATABASE_URL)
-    _checkpointer_cm = AsyncPostgresSaver.from_conn_string(conn_string)
-    _checkpointer = await _checkpointer_cm.__aenter__()
+    # A pool, not one connection: with a single connection every interview fails after
+    # a database restart until the API is restarted too. check_connection replaces dead ones.
+    _pool = AsyncConnectionPool(
+        _pg_conn_string(settings.DATABASE_URL),
+        min_size=1,
+        max_size=10,
+        open=False,
+        check=AsyncConnectionPool.check_connection,
+        # The settings AsyncPostgresSaver needs on its connections.
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    )
+    await _pool.open(wait=True)
+    _checkpointer = AsyncPostgresSaver(_pool)
     await _checkpointer.setup()
     print("PostgreSQL checkpointer initialized")
 
@@ -48,11 +60,11 @@ async def close_checkpointer():
 
     Call this from FastAPI lifespan during shutdown.
     """
-    global _checkpointer_cm, _checkpointer, _graphs
+    global _pool, _checkpointer, _graphs
 
-    if _checkpointer_cm is not None:
-        await _checkpointer_cm.__aexit__(None, None, None)
-        _checkpointer_cm = None
+    if _pool is not None:
+        await _pool.close()
+        _pool = None
         _checkpointer = None
         _graphs = {}
 

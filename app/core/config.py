@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     # rate limit. Groq counts its limits per model, so a second one keeps the app going.
     OPENAI_FALLBACK_MODEL: str | None = None
 
+    # Optional smaller model for easy reading tasks, such as listing skills.
+    OPENAI_SIMPLE_MODEL: str | None = None
+
+    # An AI call that takes longer than this is stopped.
+    AI_TIMEOUT_SECONDS: float = 45
+
     # Maximum tokens the model can generate in its response.
     # This does NOT include prompt tokens — it's output-only.
     # 1024 is ~750 words, plenty for an interview question + explanation.

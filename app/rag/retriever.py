@@ -1,9 +1,11 @@
-"""Retriever - vector search with metadata filtering and ranking.
+"""Retriever - finds the parts of a user's documents that fit a question.
 
-This is the core retrieval component of the RAG pipeline. It:
-    1. Embeds a query string into a vector (same model as stored chunks).
-    2. Executes a filtered vector search against pgvector.
-    3. Returns ranked results with similarity scores.
+This is the core retrieval component of the RAG pipeline. It searches by meaning and by
+exact words, merges both results and leaves out near-copies.
+
+Not used, on purpose: a reranker, several rewritten queries, and AI compression. A user
+has a few dozen chunks at most, so the searches already see nearly all of them, and each
+of these would cost another AI call per question. Measure with app/evaluation first.
 
 Design decisions:
     - user_id is REQUIRED on every call. This is a security constraint,
@@ -23,9 +25,13 @@ Design decisions:
 
 from __future__ import annotations
 
+import json
 import logging
+import math
+import time
 import uuid
 from dataclasses import dataclass
+from enum import StrEnum
 
 from sqlalchemy import text
 from sqlmodel import Session, col, select
@@ -40,6 +46,12 @@ logger = logging.getLogger(__name__)
 # -- Default retrieval parameters --
 DEFAULT_TOP_K = 5
 DEFAULT_SIMILARITY_THRESHOLD = 0.3
+
+# How many chunks each search offers before the best are picked.
+CANDIDATES = 20
+
+# Two chunks that are more similar than this say the same thing.
+COPY_SIMILARITY = 0.95
 
 
 @dataclass(frozen=True)
@@ -65,6 +77,14 @@ class RetrievedChunk:
     token_count: int
 
 
+class SearchMode(StrEnum):
+    """hybrid is for the app; the other two are for comparing (see app/evaluation)."""
+
+    hybrid = "hybrid"
+    vector = "vector"
+    keyword = "keyword"
+
+
 def retrieve_by_query(
     *,
     db: Session,
@@ -74,42 +94,62 @@ def retrieve_by_query(
     session_id: uuid.UUID | None = None,
     top_k: int = DEFAULT_TOP_K,
     similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
+    mode: SearchMode = SearchMode.hybrid,
 ) -> list[RetrievedChunk]:
-    """Retrieve chunks most similar to a query string.
+    """Find the chunks that fit a query best, by meaning and by exact words.
 
     Flow:
-        1. Embed the query using the same model as stored chunks.
-        2. Execute filtered vector search via pgvector.
-        3. Filter by similarity threshold.
-        4. Return top-K results ordered by similarity (descending).
+        1. Search by meaning (vectors) and by words (PostgreSQL full-text search).
+        2. Merge both rankings (see _merge).
+        3. Take the top_k best, leaving out near-copies (see _without_copies).
 
-    Args:
-        db: Database session.
-        query: Text to search for (will be embedded).
-        user_id: REQUIRED. Only retrieve this user's chunks.
-        document_type: Optional filter - "resume" or "job_description".
-        session_id: Optional filter - only chunks linked to this session.
-        top_k: Maximum number of chunks to return.
-        similarity_threshold: Minimum cosine similarity (0.0-1.0).
+    Why both: "PostgreSQL" and "MySQL" have similar vectors although they are different
+    requirements, while "led a team" and "managed people" share no word. Each search
+    finds what the other one misses.
 
-    Returns:
-        List of RetrievedChunk, ordered by similarity (highest first).
-        Empty list if no chunks meet the threshold.
+    If one search fails, for example because the embedding service is down, the other
+    one answers alone. Only when both fail is the error raised.
+
+    user_id is REQUIRED: both searches only ever look at this user's chunks.
     """
-    # Step 1: Embed the query.
-    embedding_result = embed_texts([query])
-    query_vector = embedding_result.embeddings[0]
+    started = time.perf_counter()
+    filters = {"user_id": user_id, "document_type": document_type, "session_id": session_id}
+    searches = {
+        SearchMode.vector: lambda: _vector_search(
+            db=db,
+            query_vector=embed_texts([query]).embeddings[0],
+            similarity_threshold=similarity_threshold,
+            **filters,
+        ),
+        SearchMode.keyword: lambda: _keyword_search(db=db, query=query, **filters),
+    }
 
-    # Step 2: Vector search.
-    return _vector_search(
-        db=db,
-        query_vector=query_vector,
-        user_id=user_id,
-        document_type=document_type,
-        session_id=session_id,
-        top_k=top_k,
-        similarity_threshold=similarity_threshold,
+    rankings: dict[str, list[_Candidate]] = {}
+    failure: Exception | None = None
+    for name, search in searches.items():
+        if mode not in (name, SearchMode.hybrid):
+            continue
+        try:
+            # A savepoint: a failed query must not break the transaction for the other search.
+            with db.begin_nested():
+                rankings[name] = search()
+        except Exception as exc:
+            failure = exc
+            logger.warning("Document search failed | part=%s | error=%s", name, type(exc).__name__)
+    if not rankings and failure:
+        raise failure
+
+    results = _without_copies(_merge(list(rankings.values())), top_k)
+    logger.info(
+        "Document search | mode=%s | type=%s | found=%s | used=%d | best_similarity=%.2f | ms=%d",
+        mode,
+        document_type or "all",
+        {str(name): len(found) for name, found in rankings.items()},
+        len(results),
+        max((c.similarity for c in results), default=0.0),
+        (time.perf_counter() - started) * 1000,
     )
+    return results
 
 
 def retrieve_by_document_type(
@@ -181,95 +221,142 @@ def retrieve_by_document_type(
     return results
 
 
+@dataclass(eq=False)
+class _Candidate:
+    chunk: RetrievedChunk
+    vector: list[float]  # length 1, so the product of two is their cosine similarity
+    score: float = 0.0
+
+
 def _vector_search(
-    *,
+    *, db: Session, query_vector: list[float], similarity_threshold: float, **filters
+) -> list[_Candidate]:
+    """Chunks with a similar meaning, best first.
+
+    <=> is pgvector's cosine distance: 0 for the same direction. Similarity is 1 - distance.
+    """
+    return _search(
+        db,
+        where="1 - (embedding <=> CAST(:query_vector AS vector)) >= :threshold",
+        order="embedding <=> CAST(:query_vector AS vector)",
+        similarity="1 - (embedding <=> CAST(:query_vector AS vector))",
+        params={"query_vector": str(query_vector), "threshold": similarity_threshold},
+        **filters,
+    )
+
+
+def _keyword_search(*, db: Session, query: str, **filters) -> list[_Candidate]:
+    """Chunks that contain words of the query, best first.
+
+    PostgreSQL reduces words to their stem ("projects" finds "project") and skips words
+    like "the". The words are joined with OR, because few chunks contain all of them.
+
+    The text is indexed on the fly. That is fast enough, because user_id leaves only the
+    chunks of one person. With very large documents, a stored tsvector column with a GIN
+    index would be the next step.
+    """
+    return _search(
+        db,
+        where="to_tsvector('english', chunk_text) @@ words.any_word",
+        order="ts_rank_cd(to_tsvector('english', chunk_text), words.any_word) DESC, chunk_index",
+        similarity="0",
+        tables=""", (
+            SELECT string_agg(quote_literal(lexeme), ' | ')::tsquery AS any_word
+            FROM unnest(to_tsvector('english', :query))
+        ) AS words""",
+        params={"query": query},
+        **filters,
+    )
+
+
+def _search(
     db: Session,
-    query_vector: list[float],
+    *,
+    where: str,
+    order: str,
+    similarity: str,
+    params: dict,
     user_id: uuid.UUID,
     document_type: DocumentType | None,
     session_id: uuid.UUID | None,
-    top_k: int,
-    similarity_threshold: float,
-) -> list[RetrievedChunk]:
-    """Execute a filtered vector search against pgvector.
+    tables: str = "",
+) -> list[_Candidate]:
+    """Run one search. The filters are here, so that no search can forget them.
 
-    Uses raw SQL because SQLModel/SQLAlchemy don't have native
-    support for pgvector's <=> operator in a clean way.
-
-    The query:
-        1. Computes cosine similarity: 1 - (embedding <=> query_vector)
-        2. Filters by user_id (mandatory) + optional filters
-        3. Filters by similarity threshold
-        4. Orders by similarity descending
-        5. Limits to top_k results
-
-    Why raw SQL:
-        pgvector's cosine distance operator (<=>) isn't part of
-        SQLAlchemy's standard operator set. Using text() is cleaner
-        than fighting with custom operators for a single query pattern.
+    Raw SQL, because SQLAlchemy has no operators for pgvector. The SQL pieces come from
+    this file only; everything from outside is a bound parameter.
     """
-    # Build the query dynamically based on filters.
-    where_clauses = [
+    conditions = [
         "user_id = :user_id",
         "document_id IN (SELECT id FROM documents WHERE NOT is_deleted)",
+        where,
     ]
-    params: dict = {
-        "user_id": str(user_id),
-        "query_vector": str(query_vector),
-        "threshold": similarity_threshold,
-        "top_k": top_k,
-    }
-
+    params = params | {"user_id": str(user_id), "limit": CANDIDATES}
     if document_type is not None:
-        where_clauses.append("document_type = :document_type")
+        conditions.append("document_type = :document_type")
         params["document_type"] = document_type.value
-
     if session_id is not None:
-        where_clauses.append("session_id = :session_id")
+        conditions.append("session_id = :session_id")
         params["session_id"] = str(session_id)
 
-    where_sql = " AND ".join(where_clauses)
-
-    sql = text(f"""
-        SELECT
-            id,
-            document_id,
-            document_type,
-            chunk_index,
-            chunk_text,
-            token_count,
-            1 - (embedding <=> CAST(:query_vector AS vector)) AS similarity
-        FROM document_chunks
-        WHERE {where_sql}
-        AND 1 - (embedding <=> CAST(:query_vector AS vector)) >= :threshold
-        ORDER BY embedding <=> CAST(:query_vector AS vector)
-        LIMIT :top_k
-    """)
-
-    rows = db.execute(sql, params=params).all()
-
-    results = [
-        RetrievedChunk(
-            chunk_id=row.id,
-            document_id=row.document_id,
-            document_type=row.document_type,
-            chunk_index=row.chunk_index,
-            chunk_text=row.chunk_text,
-            similarity=float(row.similarity),
-            token_count=row.token_count,
+    rows = db.execute(
+        text(f"""
+            SELECT id, document_id, document_type, chunk_index, chunk_text, token_count,
+                   CAST(embedding AS text) AS vector, {similarity} AS similarity
+            FROM document_chunks{tables}
+            WHERE {" AND ".join(conditions)}
+            ORDER BY {order}
+            LIMIT :limit
+        """),
+        params,
+    ).all()
+    return [
+        _Candidate(
+            chunk=RetrievedChunk(
+                chunk_id=row.id,
+                document_id=row.document_id,
+                document_type=row.document_type,
+                chunk_index=row.chunk_index,
+                chunk_text=row.chunk_text,
+                similarity=float(row.similarity),
+                token_count=row.token_count,
+            ),
+            vector=_unit(json.loads(row.vector)),
         )
         for row in rows
     ]
 
-    logger.info(
-        "Vector search | user=%s | type=%s | results=%d | top_similarity=%.3f | "
-        "threshold=%.2f | top_k=%d",
-        user_id,
-        document_type.value if document_type else "all",
-        len(results),
-        results[0].similarity if results else 0.0,
-        similarity_threshold,
-        top_k,
-    )
 
-    return results
+def _merge(rankings: list[list[_Candidate]]) -> list[_Candidate]:
+    """Combine rankings by position ("reciprocal rank fusion").
+
+    A similarity of 0.7 and a word rank of 0.1 cannot be compared, but positions can:
+    each list gives 1 / (60 + position) points. A chunk that is in both lists adds them up.
+    60 is the usual constant; it keeps the first place from counting too much.
+    """
+    merged: dict[uuid.UUID, _Candidate] = {}
+    for ranking in rankings:
+        for position, candidate in enumerate(ranking, start=1):
+            kept = merged.setdefault(candidate.chunk.chunk_id, candidate)
+            kept.score += 1 / (60 + position)
+    return sorted(merged.values(), key=lambda c: c.score, reverse=True)
+
+
+def _without_copies(candidates: list[_Candidate], top_k: int) -> list[RetrievedChunk]:
+    """The best chunks, where a near-copy of a better one only fills a place left empty.
+
+    Otherwise two versions of the same resume would take every place. This is a simple form
+    of "maximal marginal relevance" (MMR): that formula weighs relevance against difference
+    for every pick, and needs tuning to remove copies reliably.
+    """
+    picked: list[_Candidate] = []
+    copies: list[_Candidate] = []
+    for candidate in candidates:
+        is_copy = any(math.sumprod(candidate.vector, p.vector) > COPY_SIMILARITY for p in picked)
+        (copies if is_copy else picked).append(candidate)
+    return [candidate.chunk for candidate in (picked + copies)[:top_k]]
+
+
+def _unit(vector: list[float]) -> list[float]:
+    length = math.hypot(*vector) or 1.0
+    return [value / length for value in vector]
